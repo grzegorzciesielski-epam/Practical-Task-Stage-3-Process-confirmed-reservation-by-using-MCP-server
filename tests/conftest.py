@@ -74,9 +74,27 @@ class RecordingNotifier:
         self.sent.append((subject, body))
 
 
+class RecordingRecorder:
+    """Captures recorded reservations instead of calling the MCP server (optionally fails like a dead server)."""
+
+    def __init__(self, fail: bool = False):
+        self.records: list[tuple] = []
+        self.fail = fail
+
+    def record(self, name, car_number, period, approved_at):
+        if self.fail:
+            raise ConnectionError("MCP server down")
+        self.records.append((name, car_number, period, approved_at))
+
+
 @pytest.fixture
 def notifier():
     return RecordingNotifier()
+
+
+@pytest.fixture
+def recorder():
+    return RecordingRecorder()
 
 
 @pytest.fixture(scope="session")

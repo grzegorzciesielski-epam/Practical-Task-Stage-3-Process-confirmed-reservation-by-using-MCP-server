@@ -5,13 +5,15 @@ from langgraph.types import Command
 
 from parking_bot.graph import build_graph
 from parking_bot.visualize import export_graph
-from tests.conftest import RecordingNotifier, ScriptedChatModel, tool_call
+from tests.conftest import RecordingNotifier, RecordingRecorder, ScriptedChatModel, tool_call
 
 
-def _graph(responses, vectorstore, guard, db_path, notifier=None):
+def _graph(responses, vectorstore, guard, db_path, notifier=None, recorder=None):
     llm = ScriptedChatModel(responses=responses)
     notifier = notifier or RecordingNotifier()
-    return build_graph(llm=llm, vectorstore=vectorstore, guard=guard, db_path=db_path, notifier=notifier), llm
+    recorder = recorder or RecordingRecorder()  # never touch the real MCP server / storage in tests
+    return build_graph(llm=llm, vectorstore=vectorstore, guard=guard, db_path=db_path, notifier=notifier,
+                       recorder=recorder), llm
 
 
 def _run(graph, text, thread="t1"):
@@ -53,12 +55,12 @@ def _reservation_args():
                 start=day.replace(hour=9, minute=0).isoformat(), end=day.replace(hour=18, minute=0).isoformat())
 
 
-def _escalated_graph(vectorstore, guard, db_path, notifier):
+def _escalated_graph(vectorstore, guard, db_path, notifier, recorder=None):
     """Details collected over two turns, then escalated (3rd scripted LLM reply = admin draft)."""
     graph, llm = _graph([AIMessage("What is your surname?"),
                          tool_call("submit_reservation_details", _reservation_args()),
                          AIMessage("Please approve: John Smith, WX 12345.")],
-                        vectorstore, guard, db_path, notifier)
+                        vectorstore, guard, db_path, notifier, recorder)
     _run(graph, "I want to book, I'm John")
     return graph, llm, _run(graph, "Smith, WX 12345, in 5 days 9-18")
 
@@ -99,8 +101,38 @@ def test_notifier_failure_falls_back_to_outbox(vectorstore, guard, db_path, monk
     assert out["__interrupt__"] and (tmp_path / "admin_outbox.jsonl").read_text().strip()
 
 
+def test_approved_reservation_is_recorded_once(vectorstore, guard, db_path, notifier, recorder):
+    graph, _, paused = _escalated_graph(vectorstore, guard, db_path, notifier, recorder)
+    assert recorder.records == []  # nothing is written while the admin has not answered
+    out = _resume(graph, {"approved": True, "comment": ""})
+    ((name, car, period, approved_at),) = recorder.records
+    res = paused["reservation"]
+    assert (name, car) == ("John Smith", "WX 12345") and period == f"{res['start']} - {res['end']}"
+    assert approved_at == out["admin_decision"]["decided_at"]
+    assert out["record_result"] == {"recorded": True, "via": "mcp"}
+
+
+def test_rejected_reservation_is_not_recorded(vectorstore, guard, db_path, notifier, recorder):
+    graph, _, _ = _escalated_graph(vectorstore, guard, db_path, notifier, recorder)
+    out = _resume(graph, {"approved": False, "comment": "Zone full"})
+    assert recorder.records == [] and "record_result" not in out
+
+
+def test_recorder_failure_falls_back_to_direct_file_write(vectorstore, guard, db_path, notifier, monkeypatch,
+                                                          tmp_path):
+    from parking_bot.config import get_settings
+    monkeypatch.setattr(get_settings(), "storage_dir", tmp_path)
+    graph, _, _ = _escalated_graph(vectorstore, guard, db_path, notifier, RecordingRecorder(fail=True))
+    out = _resume(graph, {"approved": True, "comment": ""})
+    assert out["record_result"] == {"recorded": True, "via": "file"}
+    assert "approved" in out["messages"][-1].text  # the customer still gets the answer
+    line = (tmp_path / "confirmed_reservations.txt").read_text().strip()
+    assert line.startswith("John Smith | WX 12345 | ")
+
+
 def test_graph_structure_and_export(vectorstore, guard, db_path, tmp_path):
     graph, _ = _graph([], vectorstore, guard, db_path)
-    assert {"input_guard", "agent", "tools", "notify_admin", "await_admin", "output_guard"} <= set(
+    assert {"input_guard", "agent", "tools", "notify_admin", "await_admin", "record_reservation",
+            "output_guard"} <= set(
         graph.get_graph().nodes)
     assert export_graph(graph, tmp_path)[0].read_text().count("graph TD") == 1

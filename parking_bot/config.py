@@ -29,6 +29,21 @@ class Settings(BaseSettings):
     admin_email: str = "admin@safepark.example"
     sender_email: str = "bot@safepark.example"
 
+    # Stage 3: MCP server that records approved reservations. The server needs mcp_auth_token and
+    # refuses to start without it; without a token the graph skips MCP and writes the file directly.
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8765
+    mcp_auth_token: str = ""
+    mcp_timeout: float = 10.0
+
+    @property
+    def mcp_url(self) -> str:
+        return f"http://{self.mcp_host}:{self.mcp_port}/mcp"
+
+    @property
+    def reservations_path(self) -> Path:
+        return self.storage_dir / "confirmed_reservations.txt"
+
     @property
     def admin_outbox_path(self) -> Path:
         return self.storage_dir / "admin_outbox.jsonl"

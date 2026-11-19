@@ -43,6 +43,8 @@ def main() -> None:
         print(f"\nBot: {result['messages'][-1].text}")
         if result.get("reservation"):
             print(f"[reservation state] {result['reservation']}")
+        if result.get("record_result"):
+            print(f"[recorded] {result['record_result']}")
 
 
 if __name__ == "__main__":

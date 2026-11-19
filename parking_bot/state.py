@@ -13,5 +13,7 @@ class ChatState(TypedDict, total=False):
     # Text of the request sent to the administrator, and their answer {"approved": bool, "comment": str}.
     admin_request: Optional[str]
     admin_decision: Optional[dict]
+    # Outcome of writing an approved reservation to the file: {"recorded": bool, "via": "mcp" | "file" | None}.
+    record_result: Optional[dict]
     # True when the input guard refused the user's message.
     blocked: bool

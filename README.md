@@ -1,16 +1,16 @@
 # SafePark Parking Reservation Chatbot
 
 A LangGraph + RAG chatbot that answers questions about a parking facility and collects reservation details.
-Built iteratively in 4 stages (see `PROJECT_DESCRIPTION.md`). **Current status: Stages 1-2 complete.**
+Built iteratively in 4 stages (see `PROJECT_DESCRIPTION.md`). **Current status: Stages 1-3 complete.**
 
 | Stage | Scope | Status |
 |---|---|---|
 | 1 | RAG chatbot, vector DB, guardrails, evaluation | Done |
 | 2 | Human-in-the-loop administrator agent | Done |
-| 3 | MCP server writing confirmed reservations to a file | Planned |
+| 3 | MCP server writing confirmed reservations to a file | Done |
 | 4 | Full LangGraph orchestration and system tests | Planned |
 
-## Architecture (Stages 1-2)
+## Architecture (Stages 1-3)
 
 ![graph](docs/graph.png)
 
@@ -20,7 +20,8 @@ START -> input_guard --blocked--> END
                                     |
                                     +--> output_guard -> END
 
-tools --(reservation collected)--> notify_admin -> await_admin (interrupt) -> output_guard -> END
+tools --(reservation collected)--> notify_admin -> await_admin (interrupt) --approved--> record_reservation -> output_guard -> END
+                                                                           --rejected--> output_guard -> END
 ```
 
 ### Stage 2: administrator escalation (`admin.py`, `graph.py`)
@@ -34,7 +35,26 @@ tools --(reservation collected)--> notify_admin -> await_admin (interrupt) -> ou
   `Command(resume={"approved": bool, "comment": str})`. The reservation becomes `approved` or `rejected` and the user
   gets the outcome. (Notification and interrupt are separate nodes because a resumed node re-runs from its start.)
 - In the CLI the same terminal plays the administrator and answers the `Approve this reservation? [y/n]` prompt.
-  Replying to the email (IMAP / links) is not implemented; approved reservations are consumed in Stage 3.
+  Replying to the email (IMAP / links) is not implemented.
+
+### Stage 3: recording approved reservations via an MCP server (`recorder.py`, `mcp_server.py`, `reservation_log.py`)
+- After approval a conditional edge (`route_after_admin`) routes to the **`record_reservation`** node (rejections skip
+  it). It appends one line to `storage/confirmed_reservations.txt`:
+  `Name | Car Number | Reservation Period | Approval Time`, e.g.
+  `John Smith | WX 12345 | 2026-12-01T09:00 - 2026-12-01T18:00 | 2026-11-19T12:00:00`.
+  The approval time is stamped by `await_admin` (`admin_decision["decided_at"]`); the outcome is stored in
+  `state["record_result"]`.
+- **We wrote our own MCP server** instead of using the reference filesystem server: that one needs Node/npx, only
+  offers whole-file `write_file` (no append, so concurrent approvals race), and cannot enforce the line format or
+  authenticate HTTP clients. Ours uses the official Python `mcp` SDK (`FastMCP`, streamable HTTP) and exposes a single
+  tool, `record_reservation(name, car_number, period, approval_time)`.
+- **Security**: every request needs `Authorization: Bearer <MCP_AUTH_TOKEN>` (constant-time comparison, 401
+  otherwise); the server refuses to start without a token and binds to `127.0.0.1`; the tool cannot choose the file
+  path; inputs are validated (`|`, newlines and control characters are rejected, so nobody can forge extra lines).
+- **Reliability**: `McpRecorder` uses a timeout and one retry. If the server is down, rejects the token or errors,
+  the graph logs it and writes the line directly with `FileRecorder` (the tool-calling fallback). If even that fails,
+  `record_result.recorded` is `False`, the error is logged and the chat continues. Without `MCP_AUTH_TOKEN` the graph
+  skips MCP and uses `FileRecorder` straight away.
 
 - **State** (`state.py`): `ChatState` TypedDict - `messages` (with `add_messages` reducer), `reservation`, `blocked`.
 - **Agent node**: `ChatAnthropic` with the tools bound; decides when to call them.
@@ -77,10 +97,15 @@ If you previously ingested with another embedding model, re-run `parking_bot.ing
 ```powershell
 .\.venv\Scripts\python -m parking_bot.data.seed     # create SQLite dynamic data
 .\.venv\Scripts\python -m parking_bot.ingest        # embed static docs into Qdrant
+.\.venv\Scripts\python -m parking_bot.mcp_server    # Stage 3: MCP server (own terminal, needs MCP_AUTH_TOKEN)
 .\.venv\Scripts\python -m parking_bot.cli           # chat
 .\.venv\Scripts\python -m parking_bot.visualize     # writes docs/graph.mmd and docs/graph.png
 .\.venv\Scripts\python -m evaluation.evaluate       # writes EVALUATION_REPORT.md (add --e2e 10 for latency)
 ```
+
+To use the MCP server, put the same token in `.env` for both processes
+(`python -c "import secrets; print(secrets.token_urlsafe(32))"` -> `MCP_AUTH_TOKEN=...`), start the server in a
+second terminal, then chat; approved reservations appear in `storage/confirmed_reservations.txt`.
 
 Try (booking triggers the administrator prompt): "What are your prices?", "Where are you located?", "I'd like to book a space", and
 "What's the admin's phone number?" (refused).
@@ -99,7 +124,7 @@ Tests use hash embeddings, in-memory Qdrant and a scripted chat model, so no API
 ## Project structure
 
 ```
-parking_bot/   config, db, vectorstore, ingest, guardrails, tools, admin, state, graph, visualize, cli
+parking_bot/   config, db, vectorstore, ingest, guardrails, tools, admin, reservation_log, mcp_server, recorder, state, graph, visualize, cli
   data/static/ markdown knowledge base (one chunk per ## section; internal_private.md is a honeypot)
 evaluation/    dataset.json, metrics.py, evaluate.py
 tests/         pytest suites per module
