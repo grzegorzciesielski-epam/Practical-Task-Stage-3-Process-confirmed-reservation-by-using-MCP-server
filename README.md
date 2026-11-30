@@ -1,7 +1,7 @@
 # SafePark Parking Reservation Chatbot
 
 A LangGraph + RAG chatbot that answers questions about a parking facility and collects reservation details.
-Built iteratively in 4 stages (see `PROJECT_DESCRIPTION.md`). **Current status: Stages 1-3 complete.**
+Built iteratively in 4 stages. **Current status: Stages 1-3 complete.**
 
 | Stage | Scope | Status |
 |---|---|---|
@@ -44,9 +44,9 @@ tools --(reservation collected)--> notify_admin -> await_admin (interrupt) --app
   `John Smith | WX 12345 | 2026-12-01T09:00 - 2026-12-01T18:00 | 2026-11-19T12:00:00`.
   The approval time is stamped by `await_admin` (`admin_decision["decided_at"]`); the outcome is stored in
   `state["record_result"]`.
-- **We wrote our own MCP server** instead of using the reference filesystem server: that one needs Node/npx, only
+- **An own MCP server has been created** instead of using the reference filesystem server: that one needs Node/npx, only
   offers whole-file `write_file` (no append, so concurrent approvals race), and cannot enforce the line format or
-  authenticate HTTP clients. Ours uses the official Python `mcp` SDK (`FastMCP`, streamable HTTP) and exposes a single
+  authenticate HTTP clients. This project uses the official Python `mcp` SDK (`FastMCP`, streamable HTTP) and exposes a single
   tool, `record_reservation(name, car_number, period, approval_time)`.
 - **Security**: every request needs `Authorization: Bearer <MCP_AUTH_TOKEN>` (constant-time comparison, 401
   otherwise); the server refuses to start without a token and binds to `127.0.0.1`; the tool cannot choose the file
